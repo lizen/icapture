@@ -59,7 +59,8 @@ final class StubURLProtocol: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        Self.recorded.withLock { $0.append(Self.body(of: request)) }
+        let requestBody = Self.body(of: request)
+        Self.recorded.withLock { $0.append(requestBody) }
         let next = Self.queue.withLock { queue in queue.isEmpty ? nil : queue.removeFirst() }
         switch next ?? Self.canned.withLock({ $0 }) {
         case .response(let status, let body):
