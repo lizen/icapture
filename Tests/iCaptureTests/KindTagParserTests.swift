@@ -88,7 +88,7 @@ final class KindTagParserTests: XCTestCase {
 
     func testPromptConstants() {
         XCTAssertTrue(RecognitionPrompt.system.hasPrefix("You transcribe text from a screenshot exactly as it appears.\n\nOutput format:"))
-        XCTAssertTrue(RecognitionPrompt.system.hasSuffix("- If text is cut off at the edge of the image, transcribe only what is visible."))
+        XCTAssertTrue(RecognitionPrompt.system.hasSuffix("similar paragraphs next to each other are still different text."))
         XCTAssertEqual(RecognitionPrompt.userInstruction, "Transcribe this screenshot.")
     }
 }

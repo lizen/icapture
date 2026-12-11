@@ -228,6 +228,48 @@ private struct PlainError: Error {
     let reason: String
 }
 
+@MainActor
+final class RecognitionSessionLoopTests: XCTestCase {
+    private let paragraph = "The script supports only one body file. So the script sends a single file's content as the body of the email."
+
+    func testRepeatedParagraphStopsStreamAndKeepsOneCopy() async {
+        let gate = TestGate()
+        var events: [RecognitionEvent] = [.textDelta("<<KIND:other>>\nIntro\n")]
+        events += Array(repeating: .textDelta(paragraph + "\n"), count: 20)
+        let s = RecognitionSession(png: Data(), engine: FakeEngine(events, gate: gate), ocr: FakeOCR(""))
+        s.start()
+        // Intro plus three copies: the third complete copy settles the loop. The remaining events are never read.
+        for _ in 0..<4 { await gate.open() }
+        await s.waitUntilFinished()
+        XCTAssertEqual(s.phase, .done)
+        XCTAssertEqual(s.kind, .other)
+        XCTAssertEqual(s.text, "Intro\n" + paragraph)
+    }
+
+    func testTruncatedLoopFinishesAsDone() async {
+        let raw = "<<KIND:log>>\nERROR boot\n" + String(repeating: "WARN retry\n", count: 30) + "WA"
+        let s = RecognitionSession(png: Data(), engine: FakeEngine([.textDelta(raw)], thenThrow: RecognitionError.truncated), ocr: FakeOCR(""))
+        s.start(); await s.waitUntilFinished()
+        XCTAssertEqual(s.phase, .done)
+        XCTAssertEqual(s.text, "ERROR boot\nWARN retry")
+    }
+
+    func testTruncatedWithoutLoopStillFails() async {
+        let s = RecognitionSession(png: Data(), engine: FakeEngine([.textDelta("<<KIND:sql>>\nSELECT a\nFROM t\nWHE")], thenThrow: RecognitionError.truncated), ocr: FakeOCR(""))
+        s.start(); await s.waitUntilFinished()
+        XCTAssertEqual(s.phase, .failed(.truncated))
+        XCTAssertEqual(s.text, "SELECT a\nFROM t\nWHE")
+    }
+
+    func testRepeatedShortLinesInNormalResponseAreKept() async {
+        let body = "| id |\n|---|\n" + String(repeating: "| NULL |\n", count: 8)
+        let s = RecognitionSession(png: Data(), engine: FakeEngine([.textDelta("<<KIND:other>>\n" + body)]), ocr: FakeOCR(""))
+        s.start(); await s.waitUntilFinished()
+        XCTAssertEqual(s.phase, .done)
+        XCTAssertEqual(s.text, body)
+    }
+}
+
 private struct FailingOCR: OCRProvider {
     func recognizeText(png: Data) async throws -> String {
         throw PlainError(reason: "ocr failed")

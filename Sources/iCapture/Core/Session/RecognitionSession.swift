@@ -45,6 +45,8 @@ extension RecognitionPhase {
     private var raw = ""
     private var firstPass: String?
     private var revised: (kind: TextKind, body: String)?
+    /// The raw text cut back to one copy once `RepetitionGuard` sees the model repeating itself. Ends the stream early.
+    private var loopTrimmedRaw: String?
 
     init(png: Data, engine: any RecognitionEngine, ocr: any OCRProvider, clock: @escaping @MainActor () -> Date = Date.init) {
         self.png = png
@@ -91,10 +93,22 @@ extension RecognitionPhase {
                 for try await event in stream {
                     guard token == generation else { return }
                     handle(event)
+                    // Stop reading: the rest would only be more copies. Leaving the loop releases the stream, which cancels the request.
+                    if loopTrimmedRaw != nil { break }
                 }
                 guard token == generation else { return }
-                let result = revised ?? KindTagParser.parseComplete(raw)
+                let result = revised ?? KindTagParser.parseComplete(
+                    loopTrimmedRaw ?? RepetitionGuard.trimmedLoop(in: raw, isFinal: true) ?? raw)
                 await complete(kind: result.kind, body: result.body, token: token)
+            } catch RecognitionError.truncated {
+                guard token == generation else { return }
+                // A response that ran out of tokens because of a loop is a complete transcription plus copies, not a cut-off one.
+                if revised == nil, let trimmed = RepetitionGuard.trimmedLoop(in: raw, strictness: .truncated, isFinal: false) {
+                    let result = KindTagParser.parseComplete(trimmed)
+                    await complete(kind: result.kind, body: result.body, token: token)
+                } else {
+                    fail(RecognitionError.truncated)
+                }
             } catch {
                 guard token == generation else { return }
                 fail(error)
@@ -129,6 +143,12 @@ extension RecognitionPhase {
             if let parsedKind = parsed.kind { kind = parsedKind }
             text = parsed.body
             if phase == .reading { phase = .receiving }
+            // Checked only when a line ends, since the guard compares whole lines.
+            if revised == nil, delta.contains(where: \.isNewline),
+               let trimmed = RepetitionGuard.trimmedLoop(in: raw, isFinal: false) {
+                loopTrimmedRaw = trimmed
+                text = KindTagParser.parseComplete(trimmed).body
+            }
         case .verifying:
             let result = KindTagParser.parseComplete(raw)
             firstPass = result.body
