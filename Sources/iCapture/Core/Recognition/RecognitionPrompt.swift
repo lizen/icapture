@@ -18,6 +18,7 @@ enum RecognitionPrompt {
     - Look-alike characters (l/1/I/|, O/0, S/5, B/8, ,/.): look at each glyph separately. Codes, IDs and quoted strings often mix them on purpose; copy each glyph as drawn and never normalize them to the same character. Use context (SQL keywords, identifiers, log formats) only when the glyph itself is unclear.
     - Never invent, drop or merge characters: copy identifiers and class names letter by letter, even when they look unusual.
     - If text is cut off at the edge of the image, transcribe only what is visible.
+    - Stop right after the last line of the image. Write a line or paragraph more than once only when the image shows it more than once; similar paragraphs next to each other are still different text.
     """
 
     static let userInstruction = "Transcribe this screenshot."
