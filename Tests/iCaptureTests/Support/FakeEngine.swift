@@ -15,7 +15,7 @@ struct FakeEngine: RecognitionEngine {
         self.gate = gate
     }
 
-    func recognize(png: Data) -> AsyncThrowingStream<RecognitionEvent, Error> {
+    func recognize(png: Data, reference: OCRReference?) -> AsyncThrowingStream<RecognitionEvent, Error> {
         let events = events
         let thenThrow = thenThrow
         let gate = gate
@@ -90,6 +90,22 @@ extension RecognitionSession {
                 return
             }
             try? await Task.sleep(for: .milliseconds(2))
+        }
+    }
+}
+
+/// Waits for the OCR reference the session hands over and emits it as the transcription, so tests can see what was passed.
+struct ReferenceEchoEngine: RecognitionEngine {
+    let choice: EngineChoice = .claude(.sonnet)
+
+    func recognize(png: Data, reference: OCRReference?) -> AsyncThrowingStream<RecognitionEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                let text = await reference?() ?? "(no reference)"
+                continuation.yield(.textDelta("<<KIND:other>>\n" + text))
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 }

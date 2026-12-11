@@ -46,16 +46,28 @@ enum EngineChoice: Codable, Hashable, Sendable {
 }
 
 /// `textDelta` is a raw chunk including the content-type tag. `verifying` and `revisedText` (the full raw text)
-/// are sent only by engines with a check step. Neither v1 engine sends them.
+/// come from the check step (`VerificationPass`): `verifying` when the first pass ends and a recheck starts,
+/// `revisedText` only when the recheck returned an accepted revision. Without `revisedText` the first pass stands.
 enum RecognitionEvent: Equatable, Sendable {
     case textDelta(String)
     case verifying
     case revisedText(String)
 }
 
+/// Returns the built-in OCR (Apple Vision) text for the same capture, or nil when it failed. The engine awaits it after its first pass.
+typealias OCRReference = @Sendable () async -> String?
+
 protocol RecognitionEngine: Sendable {
     var choice: EngineChoice { get }
-    func recognize(png: Data) -> AsyncThrowingStream<RecognitionEvent, Error>
+    /// With a `reference`, the engine may run a check step that rechecks the spots where the reference disagrees.
+    func recognize(png: Data, reference: OCRReference?) -> AsyncThrowingStream<RecognitionEvent, Error>
+}
+
+extension RecognitionEngine {
+    /// First pass only, no check step.
+    func recognize(png: Data) -> AsyncThrowingStream<RecognitionEvent, Error> {
+        recognize(png: png, reference: nil)
+    }
 }
 
 enum RecognitionError: Error, Equatable, Sendable {

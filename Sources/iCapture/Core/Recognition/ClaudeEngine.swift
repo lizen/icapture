@@ -25,21 +25,34 @@ struct ClaudeEngine: RecognitionEngine {
     var choice: EngineChoice { .claude(model) }
 
     func makeRequest(png: Data) throws -> URLRequest {
+        try makeRequest(png: png, followUp: [])
+    }
+
+    /// The check step's request: the first exchange again (image, first transcription), then the recheck instruction.
+    func makeVerifyRequest(png: Data, firstPassRaw: String, instruction: String) throws -> URLRequest {
+        try makeRequest(png: png, followUp: [
+            ["role": "assistant", "content": firstPassRaw],
+            ["role": "user", "content": instruction],
+        ])
+    }
+
+    private func makeRequest(png: Data, followUp: [[String: Any]]) throws -> URLRequest {
         guard let apiKey, !apiKey.isEmpty else { throw RecognitionError.missingAPIKey }
 
+        let first: [String: Any] = [
+            "role": "user",
+            "content": [
+                ["type": "image",
+                 "source": ["type": "base64", "media_type": "image/png", "data": png.base64EncodedString()]],
+                ["type": "text", "text": RecognitionPrompt.userInstruction],
+            ],
+        ]
         var body: [String: Any] = [
             "model": model.rawValue,
             "max_tokens": Self.maxTokens,
             "stream": true,
             "system": RecognitionPrompt.system,
-            "messages": [[
-                "role": "user",
-                "content": [
-                    ["type": "image",
-                     "source": ["type": "base64", "media_type": "image/png", "data": png.base64EncodedString()]],
-                    ["type": "text", "text": RecognitionPrompt.userInstruction],
-                ],
-            ]],
+            "messages": [first] + followUp,
             "output_config": ["effort": Self.effort],
         ]
         switch model {
@@ -62,12 +75,23 @@ struct ClaudeEngine: RecognitionEngine {
         return request
     }
 
-    func recognize(png: Data) -> AsyncThrowingStream<RecognitionEvent, Error> {
+    func recognize(png: Data, reference: OCRReference?) -> AsyncThrowingStream<RecognitionEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     let request = try makeRequest(png: png)
-                    try await stream(request, into: continuation)
+                    var firstPassRaw = ""
+                    try await stream(request) { text in
+                        firstPassRaw += text
+                        continuation.yield(.textDelta(text))
+                    }
+                    try await VerificationPass.run(firstPassRaw: firstPassRaw, reference: reference, into: continuation) { instruction in
+                        var revised = ""
+                        try await stream(try makeVerifyRequest(png: png, firstPassRaw: firstPassRaw, instruction: instruction)) {
+                            revised += $0
+                        }
+                        return revised
+                    }
                     continuation.finish()
                 } catch is CancellationError {
                     continuation.finish()
@@ -87,10 +111,8 @@ struct ClaudeEngine: RecognitionEngine {
         }
     }
 
-    private func stream(
-        _ request: URLRequest,
-        into continuation: AsyncThrowingStream<RecognitionEvent, Error>.Continuation
-    ) async throws {
+    /// Sends one streaming request and passes each text chunk to `onText`.
+    private func stream(_ request: URLRequest, onText: (String) -> Void) async throws {
         let (bytes, response) = try await session.bytes(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
             var body = Data()
@@ -99,14 +121,11 @@ struct ClaudeEngine: RecognitionEngine {
         }
 
         try await SSEParser.forEachEvent(in: bytes) { event in
-            try Self.handle(event, continuation)
+            try Self.handle(event, onText)
         }
     }
 
-    private static func handle(
-        _ event: SSEEvent,
-        _ continuation: AsyncThrowingStream<RecognitionEvent, Error>.Continuation
-    ) throws {
+    private static func handle(_ event: SSEEvent, _ onText: (String) -> Void) throws {
         guard let payload = try? JSONSerialization.jsonObject(with: Data(event.data.utf8)) as? [String: Any]
         else { return }
         let type = event.event ?? payload["type"] as? String
@@ -116,7 +135,7 @@ struct ClaudeEngine: RecognitionEngine {
             if let delta = payload["delta"] as? [String: Any],
                delta["type"] as? String == "text_delta",
                let text = delta["text"] as? String {
-                continuation.yield(.textDelta(text))
+                onText(text)
             }
         case "message_delta":
             let delta = payload["delta"] as? [String: Any]
