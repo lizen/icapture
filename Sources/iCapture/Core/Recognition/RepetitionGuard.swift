@@ -33,6 +33,8 @@ enum RepetitionGuard {
         var keepCount: Int?
         for unitLength in 1...min(maxUnitLines, completeCount / minCopies) {
             let unit = lines[(completeCount - unitLength)..<completeCount]
+            // Ten copies of a short line would pass the letter count as one "long" unit. The shorter unit is checked on its own.
+            guard !isRepetitive(unit) else { continue }
             let alphanumerics = unit.reduce(0) { sum, line in
                 sum + line.reduce(0) { $1.isLetter || $1.isNumber ? $0 + 1 : $0 }
             }
@@ -54,5 +56,13 @@ enum RepetitionGuard {
         var result = lines[..<keepCount].joined(separator: "\n")
         while result.last?.isWhitespace == true { result.removeLast() }
         return result
+    }
+
+    /// Whether `unit` is itself a shorter block of lines repeated, such as the same line ten times.
+    private static func isRepetitive(_ unit: ArraySlice<Substring>) -> Bool {
+        let count = unit.count
+        return (1..<max(count, 1)).contains { period in
+            count % period == 0 && unit.indices.dropFirst(period).allSatisfy { unit[$0] == unit[$0 - period] }
+        }
     }
 }

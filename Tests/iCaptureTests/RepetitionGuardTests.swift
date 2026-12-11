@@ -34,6 +34,12 @@ final class RepetitionGuardTests: XCTestCase {
             "<<KIND:table>>\n| id | value |\n|---|---|\n| NULL | NULL |")
     }
 
+    func testManyCopiesOfAShortLineDoNotAddUpToALongUnit() {
+        let raw = "<<KIND:log>>\nERROR boot\n" + String(repeating: "WARN retry\n", count: 30)
+        XCTAssertNil(RepetitionGuard.trimmedLoop(in: raw, isFinal: true))
+        XCTAssertEqual(RepetitionGuard.trimmedLoop(in: raw + "WA", strictness: .truncated, isFinal: false), "<<KIND:log>>\nERROR boot\nWARN retry")
+    }
+
     func testBlankAndPunctuationOnlyLinesNeverCount() {
         let raw = "abc\n" + String(repeating: "}\n\n---\n", count: 10)
         XCTAssertNil(RepetitionGuard.trimmedLoop(in: raw, strictness: .truncated, isFinal: true))
