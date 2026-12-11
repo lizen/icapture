@@ -81,7 +81,7 @@ final class AppCoordinator: NSObject {
             do {
                 let image = try await ScreenCapturer().capture(rect: selection.rect, on: selection.screen)
                 restoreWindows()
-                let png = try ImageEncoder.png(from: image)
+                let png = try ImageEncoder.png(from: image, pixelsPerPoint: selection.screen.backingScaleFactor)
                 beginCapture(png: png, image: NSImage(cgImage: image, size: selection.rect.size))
             } catch {
                 restoreWindows()
