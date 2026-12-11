@@ -217,6 +217,12 @@ final class RecognitionSessionTests: XCTestCase {
             XCTAssertFalse(phase.shouldReplaceStoredResult(text: "SELECT 1"))
         }
     }
+
+    func testEngineReceivesOCRResultAsReference() async {
+        let s = RecognitionSession(png: Data(), engine: ReferenceEchoEngine(), ocr: FakeOCR("from vision"))
+        s.start(); await s.waitUntilFinished()
+        XCTAssertEqual(s.text, "from vision")
+    }
 }
 
 @MainActor

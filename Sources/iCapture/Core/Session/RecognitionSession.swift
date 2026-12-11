@@ -82,9 +82,10 @@ extension RecognitionPhase {
 
         let png = png
         let ocr = ocr
-        ocrTask = Task { try await ocr.recognizeText(png: png) }
+        let ocrTask = Task { try await ocr.recognizeText(png: png) }
+        self.ocrTask = ocrTask
 
-        let stream = engine.recognize(png: png)
+        let stream = engine.recognize(png: png, reference: { try? await ocrTask.value })
         let token = generation
         work = Task { @MainActor in
             do {

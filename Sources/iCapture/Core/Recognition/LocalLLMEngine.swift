@@ -26,20 +26,33 @@ struct LocalLLMEngine: RecognitionEngine {
     }
 
     func makeRequest(png: Data, model: String) throws -> URLRequest {
+        try makeRequest(png: png, model: model, followUp: [])
+    }
+
+    /// The check step's request: the first exchange again (image, first transcription), then the recheck instruction.
+    func makeVerifyRequest(png: Data, model: String, firstPassRaw: String, instruction: String) throws -> URLRequest {
+        try makeRequest(png: png, model: model, followUp: [
+            ["role": "assistant", "content": firstPassRaw],
+            ["role": "user", "content": instruction],
+        ])
+    }
+
+    private func makeRequest(png: Data, model: String, followUp: [[String: Any]]) throws -> URLRequest {
+        let messages: [[String: Any]] = [
+            ["role": "system", "content": RecognitionPrompt.system],
+            ["role": "user", "content": [
+                ["type": "text", "text": RecognitionPrompt.userInstruction],
+                ["type": "image_url",
+                 "image_url": ["url": "data:image/png;base64," + png.base64EncodedString()]],
+            ]],
+        ]
         let body: [String: Any] = [
             "model": model,
             "stream": true,
             "max_tokens": Self.maxTokens,
             // Transcription only needs the single most likely character. Turning sampling off reduces invented characters.
             "temperature": 0,
-            "messages": [
-                ["role": "system", "content": RecognitionPrompt.system],
-                ["role": "user", "content": [
-                    ["type": "text", "text": RecognitionPrompt.userInstruction],
-                    ["type": "image_url",
-                     "image_url": ["url": "data:image/png;base64," + png.base64EncodedString()]],
-                ]],
-            ],
+            "messages": messages + followUp,
         ]
         var request = URLRequest(url: baseURL.appending(path: "v1/chat/completions"))
         request.httpMethod = "POST"
@@ -50,7 +63,7 @@ struct LocalLLMEngine: RecognitionEngine {
         return request
     }
 
-    func recognize(png: Data) -> AsyncThrowingStream<RecognitionEvent, Error> {
+    func recognize(png: Data, reference: OCRReference?) -> AsyncThrowingStream<RecognitionEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -59,7 +72,18 @@ struct LocalLLMEngine: RecognitionEngine {
                             try await LocalLLMModels.list(baseURL: baseURL, apiKey: apiKey, session: session))
                         : modelID
                     let request = try makeRequest(png: png, model: model)
-                    try await stream(request, into: continuation)
+                    var firstPassRaw = ""
+                    try await stream(request) { text in
+                        firstPassRaw += text
+                        continuation.yield(.textDelta(text))
+                    }
+                    try await VerificationPass.run(firstPassRaw: firstPassRaw, reference: reference, into: continuation) { instruction in
+                        var revised = ""
+                        let verifyRequest = try makeVerifyRequest(
+                            png: png, model: model, firstPassRaw: firstPassRaw, instruction: instruction)
+                        try await stream(verifyRequest) { revised += $0 }
+                        return revised
+                    }
                     continuation.finish()
                 } catch is CancellationError {
                     continuation.finish()
@@ -79,10 +103,8 @@ struct LocalLLMEngine: RecognitionEngine {
         }
     }
 
-    private func stream(
-        _ request: URLRequest,
-        into continuation: AsyncThrowingStream<RecognitionEvent, Error>.Continuation
-    ) async throws {
+    /// Sends one streaming request and passes each non-empty text chunk to `onText`.
+    private func stream(_ request: URLRequest, onText: (String) -> Void) async throws {
         let (bytes, response) = try await session.bytes(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
             var body = Data()
@@ -102,7 +124,7 @@ struct LocalLLMEngine: RecognitionEngine {
             else { return }
             // The first chunk is usually just `"role":"assistant","content":""`. Empty chunks are not forwarded.
             if let text = (choice["delta"] as? [String: Any])?["content"] as? String, !text.isEmpty {
-                continuation.yield(.textDelta(text))
+                onText(text)
             }
             if choice["finish_reason"] as? String == "length" {
                 throw RecognitionError.truncated

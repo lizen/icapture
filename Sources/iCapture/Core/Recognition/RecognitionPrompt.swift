@@ -22,3 +22,24 @@ enum RecognitionPrompt {
 
     static let userInstruction = "Transcribe this screenshot."
 }
+
+extension RecognitionPrompt {
+    /// Follow-up message for the check step. Sent after the first transcription, with the same image still in the conversation.
+    static func verifyInstruction(targets: [VerificationPass.Target]) -> String {
+        let list = targets.map { target in
+            "- line \(target.line), column \(target.column): \"\(target.text)\" in \"\(target.excerpt)\""
+        }.joined(separator: "\n")
+        return """
+        A second OCR engine read the characters below differently. They are look-alike characters \
+        (l/1/I/|, O/0, S/5, B/8, Z/2, ,/., quotes, dashes). Line numbers count transcription lines; the KIND tag line is not counted. \
+        The character in question is wrapped in ⟦ ⟧ (the brackets are not part of the text).
+
+        \(list)
+
+        Look at each of these glyphs again in the image, one by one. The other OCR engine is often wrong too, so change a character \
+        only if the image clearly shows a different glyph.
+        Then output the whole transcription again in the same format: the KIND tag line first, then every line. \
+        Change nothing except the listed characters: keep every other character, space, indentation and line break exactly as before.
+        """
+    }
+}
